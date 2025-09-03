@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quantum Path Planning Demo</title>
+  <!-- Leaflet CSS -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet/dist/leaflet.css"
+  />
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background-color: #f3f4f6;
+    }
+    header {
+      text-align: center;
+      padding: 20px;
+      background-color: #1e3a8a;
+      color: white;
+    }
+    h1 {
+      margin: 0;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 20px auto;
+      padding: 0 20px;
+    }
+    #map {
+      height: 500px;
+      border-radius: 12px;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 20px;
+      background: white;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    th, td {
+      padding: 12px;
+      text-align: left;
+      border-bottom: 1px solid #ddd;
+    }
+    th {
+      background-color: #1e3a8a;
+      color: white;
+    }
+    button {
+      padding: 12px 24px;
+      background-color: #2563eb;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 16px;
+      margin: 10px 0;
+    }
+    button:disabled {
+      background-color: gray;
+      cursor: not-allowed;
+    }
+    .search-panel {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 12px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+    .search-panel input {
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+      background: white;
+    }
+    .info {
+      margin-top: 8px;
+      color: #111827;
+      font-size: 14px;
+    }
+    .route-options {
+      margin: 8px 0 12px 0;
+      display: grid;
+      gap: 8px;
+    }
+    .route-option {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    }
+    .route-swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      border: 1px solid rgba(0,0,0,0.2);
+    }
+    .route-option.active {
+      outline: 2px solid #2563eb;
+      outline-offset: 0px;
+    }
+    .token-panel {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      margin-bottom: 8px;
+      align-items: center;
+    }
+    .token-panel input {
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13px;
+      background: white;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Quantum Path Planning Demo</h1>
+    <p>Compare classical vs quantum-enhanced delivery routes</p>
+  </header>
+
+  <div class="container">
+    <div class="token-panel">
+      <input id="mapboxToken" type="password" placeholder="Mapbox access token (optional)" />
+      <button id="saveTokenBtn">Save Token</button>
+    </div>
+    <div class="search-panel">
+      <input id="startInput" type="text" placeholder="Starting location" />
+      <input id="endInput" type="text" placeholder="Destination location" />
+      <button id="routeBtn">Get Route</button>
+    </div>
+    <div id="routeInfo" class="info"></div>
+    <div id="routeOptions" class="route-options"></div>
+    <button id="runSolver">Run Solver</button>
+    <div id="map"></div>
+
+    <table id="metricsTable" style="display:none;">
+      <thead>
+        <tr>
+          <th>Metric</th>
+          <th>Baseline</th>
+          <th>Quantum</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([17.385, 78.486], 13);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    const routesLayer = L.layerGroup().addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+    let routePolylines = [];
+    let selectedRouteIndex = 0;
+    let mapboxToken = localStorage.getItem('mapbox_token') || '';
+    const BACKEND_URL = 'http://127.0.0.1:8000';
+
+    // Initialize token UI
+    const tokenInput = document.getElementById('mapboxToken');
+    const saveTokenBtn = document.getElementById('saveTokenBtn');
+    if (mapboxToken) tokenInput.value = mapboxToken;
+    saveTokenBtn.addEventListener('click', () => {
+      mapboxToken = tokenInput.value.trim();
+      if (mapboxToken) {
+        localStorage.setItem('mapbox_token', mapboxToken);
+        alert('Mapbox token saved.');
+      } else {
+        localStorage.removeItem('mapbox_token');
+        alert('Token cleared. Using OSRM fallback.');
+      }
+    });
+
+    async function geocodePlace(query) {
+      const provider = mapboxToken ? 'mapbox' : 'nominatim';
+      const url = `${BACKEND_URL}/geocode?q=${encodeURIComponent(query)}&provider=${provider}${mapboxToken ? `&token=${encodeURIComponent(mapboxToken)}` : ''}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Geocode failed');
+      const data = await res.json();
+      return data;
+    }
+
+    async function fetchRoutes(start, end, _maxAlternatives = 2) {
+      const provider = mapboxToken ? 'mapbox' : 'osrm';
+      const startParam = `${start.lat},${start.lng}`;
+      const endParam = `${end.lat},${end.lng}`;
+      const url = `${BACKEND_URL}/route?start=${encodeURIComponent(startParam)}&end=${encodeURIComponent(endParam)}&provider=${provider}&alternatives=true${mapboxToken ? `&token=${encodeURIComponent(mapboxToken)}` : ''}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Routing failed');
+      const data = await res.json();
+      return data.routes;
+    }
+
+    function highlightRoute(index) {
+      selectedRouteIndex = index;
+      routePolylines.forEach((poly, i) => {
+        const isActive = i === index;
+        poly.setStyle({ opacity: isActive ? 0.95 : 0.35, weight: isActive ? 6 : 4 });
+        if (isActive) {
+          map.fitBounds(poly.getBounds(), { padding: [30, 30] });
+        }
+      });
+      const options = document.querySelectorAll('.route-option');
+      options.forEach((opt, i) => opt.classList.toggle('active', i === index));
+    }
+
+    function renderRouteOptions(routes, colors) {
+      const container = document.getElementById('routeOptions');
+      container.innerHTML = '';
+      routes.forEach((r, i) => {
+        const km = (r.distance / 1000).toFixed(2);
+        const minutes = Math.round(r.duration / 60);
+        const div = document.createElement('div');
+        div.className = 'route-option' + (i === 0 ? ' active' : '');
+        const swatch = document.createElement('span');
+        swatch.className = 'route-swatch';
+        swatch.style.backgroundColor = colors[i % colors.length];
+        const text = document.createElement('span');
+        text.textContent = `Route ${i + 1}: ${km} km, ~${minutes} min`;
+        div.appendChild(swatch);
+        div.appendChild(text);
+        div.addEventListener('click', () => highlightRoute(i));
+        container.appendChild(div);
+      });
+    }
+
+    async function handleRoute() {
+      const startText = document.getElementById('startInput').value.trim();
+      const endText = document.getElementById('endInput').value.trim();
+      const info = document.getElementById('routeInfo');
+      const btn = document.getElementById('routeBtn');
+      if (!startText || !endText) {
+        info.textContent = 'Enter both starting and destination locations.';
+        return;
+      }
+      btn.disabled = true;
+      info.textContent = 'Finding route...';
+      routesLayer.clearLayers();
+      markersLayer.clearLayers();
+      try {
+        const [start, end] = await Promise.all([
+          geocodePlace(startText),
+          geocodePlace(endText)
+        ]);
+
+        const startMarker = L.marker([start.lat, start.lng]).bindPopup(`Start: ${start.name}`);
+        const endMarker = L.marker([end.lat, end.lng]).bindPopup(`End: ${end.name}`);
+        markersLayer.addLayer(startMarker);
+        markersLayer.addLayer(endMarker);
+
+        const routes = await fetchRoutes(start, end, 3);
+        const colors = ['#16a34a', '#2563eb', '#f59e0b', '#ef4444'];
+        routePolylines = routes.map((r, i) => {
+          const coords = r.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          return L.polyline(coords, { color: colors[i % colors.length], weight: 4, opacity: 0.35 }).addTo(routesLayer);
+        });
+        renderRouteOptions(routes, colors);
+        highlightRoute(0);
+
+        const primary = routes[0];
+        const km = (primary.distance / 1000).toFixed(2);
+        const minutes = Math.round(primary.duration / 60);
+        info.textContent = routes.length > 1
+          ? `Showing ${routes.length} routes. Best: ${km} km, ~${minutes} min.`
+          : `Only one route available here. Best: ${km} km, ~${minutes} min.`;
+      } catch (e) {
+        console.error(e);
+        info.textContent = 'Could not find route. Try refining place names.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById('routeBtn').addEventListener('click', handleRoute);
+    document.getElementById('startInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleRoute(); });
+    document.getElementById('endInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleRoute(); });
+
+    document.getElementById("runSolver").addEventListener("click", async () => {
+      const btn = document.getElementById("runSolver");
+      btn.disabled = true;
+      btn.innerText = "Running...";
+
+      // Call backend
+      try {
+        const res = await fetch("http://localhost:8000/solve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dataset: "sample" })
+        });
+        const data = await res.json();
+
+        routesLayer.clearLayers();
+
+        const colors = ["red", "blue"];
+        data.routes.forEach((route, i) => {
+          L.polyline(route, { color: colors[i % colors.length], weight: 4 }).addTo(routesLayer);
+          route.forEach(([lat, lng], idx) => {
+            L.marker([lat, lng]).addTo(routesLayer)
+              .bindPopup(`Stop ${idx} (${i === 0 ? 'Baseline' : 'Quantum'})`);
+          });
+        });
+
+        // Fill metrics table
+        const table = document.getElementById("metricsTable");
+        const tbody = table.querySelector("tbody");
+        tbody.innerHTML = "";
+        Object.entries(data.metrics).forEach(([metric, val]) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `<td>${metric}</td><td>${val.baseline}</td><td>${val.quantum}</td>`;
+          tbody.appendChild(tr);
+        });
+        table.style.display = "table";
+
+      } catch (err) {
+        alert("Error connecting to backend. Make sure FastAPI is running at http://localhost:8000/solve");
+        console.error(err);
+      }
+
+      btn.disabled = false;
+      btn.innerText = "Run Solver";
+    });
+  </script>
+
+</body>
+</html>
